@@ -5,11 +5,11 @@ import com.labellens.app.domain.model.AppLanguage
 import com.labellens.app.domain.model.AttentionFlag
 import com.labellens.app.domain.model.FitHeaderInfo
 import com.labellens.app.domain.model.Market
-import com.labellens.app.domain.model.MarketPacks
 import com.labellens.app.domain.model.NutritionFact
 import com.labellens.app.domain.model.PortionInfo
 import com.labellens.app.domain.model.ProfileFitState
 import com.labellens.app.domain.model.UserProfile
+import kotlin.math.roundToInt
 
 object ProfileFitEvaluator {
 
@@ -99,27 +99,101 @@ object ProfileFitEvaluator {
             "coconut cream",
             "shea butter",
             "butternut squash",
+            "peanut butter",
+            "almond butter",
+            "cashew butter",
+            "sunflower butter",
+            "sunflower seed butter",
+            "nata de coco",
             "bơ ca cao",
+            "bơ đậu phộng",
+            "bơ hạnh nhân",
+            "bơ hạt điều",
             "axit lactic",
             "kem tartar",
+            "beurre de cacao",
+            "kakaobutter",
+            "manteca de cacao",
+            "burro di cacao",
+            "manteiga de cacau",
+            "lait de coco",
+            "kokosmilch",
+            "leche de coco",
+            "latte di cocco",
+            "leite de coco",
+            "crème de coco",
+            "crema de coco",
+            "beurre de cacahuète",
+            "erdnussbutter",
+            "mantequilla de maní",
+            "mantequilla de cacahuete",
+            "burro di arachidi",
+            "manteiga de amendoim",
+            "beurre d'amande",
+            "mandelbutter",
+            "acide lactique",
+            "milchsäure",
+            "ácido láctico",
+            "acido lattico",
+            "crème de tartre",
+            "crémor tártaro",
+            "cremor tartaro",
+            "beurre de karité",
+            "sheabutter",
+            "burro di karité",
+            "manteca de karité",
         ),
         AllergenCategory.TREE_NUTS to listOf(
             "nutmeg",
             "butternut",
             "butternut squash",
             "nhục đậu khấu",
+            "noix de muscade",
+            "noix de coco",
+            "muskatnuss",
+            "nuez moscada",
+            "noce moscata",
+            "noz-moscada",
         ),
         AllergenCategory.EGG to listOf(
             "eggplant",
             "cà tím",
         ),
+        AllergenCategory.FISH to listOf(
+            "ca cao",
+            "cà phê",
+            "cà chua",
+            "cà rốt",
+            "cà ri",
+            "cà tím",
+        ),
         AllergenCategory.WHEAT_GLUTEN to listOf(
             "buckwheat",
             "kiều mạch",
+            "sarrasin",
+            "blé noir",
+            "buchweizen",
+            "trigo sarraceno",
+            "grano saraceno",
+            "grano turco",
         ),
     )
 
-    // Allergen category member terms (English and Vietnamese overlay)
+    // Short Vietnamese terms whose diacritic-stripped forms collide with unrelated common words
+    // (e.g. "cá" -> "ca" collides with "cà phê"/"ca cao"/"Ca", "cua" collides with "của",
+    // "mè" -> "me", "sò" -> "so", "ốc" -> "oc" in "hạt óc chó", "hến" -> "hen").
+    // These require exact diacritics; multi-word folded Vietnamese terms remain covered below.
+    private val DIACRITIC_SENSITIVE_TERMS: Set<String> = setOf(
+        "cá",
+        "mè",
+        "sò",
+        "ốc",
+        "hến",
+        "cua",
+        "lạc",
+    )
+
+    // Allergen category member terms (English, Vietnamese, and core FR/DE/ES/IT/PT)
     val CATEGORY_MEMBERS: Map<AllergenCategory, List<String>> = mapOf(
         AllergenCategory.MILK to listOf(
             "milk", "whey", "casein", "caseinate", "sodium caseinate", "calcium caseinate",
@@ -129,23 +203,74 @@ object ProfileFitEvaluator {
             "condensed milk", "milk protein", "milk protein isolate", "milk protein concentrate",
             "lactalbumin", "lactoglobulin", "curds", "yogurt", "kefir",
             "sữa", "váng sữa", "kem sữa", "bơ sữa", "phô mai", "đạm sữa",
+            // FR
+            "lait", "lait en poudre", "lait écrémé", "lait entier", "lactosérum", "petit-lait",
+            "beurre", "crème", "fromage", "caséine", "caséinate", "yaourt", "protéine de lait",
+            // DE
+            "milch", "vollmilch", "magermilch", "milchpulver", "vollmilchpulver", "magermilchpulver",
+            "molke", "molkenpulver", "milcheiweiß", "milchprotein", "milchzucker", "sahne", "rahm",
+            "käse", "joghurt", "kasein",
+            // ES
+            "leche", "leche en polvo", "leche entera", "leche desnatada", "suero de leche",
+            "suero lácteo", "mantequilla", "nata", "queso", "caseína", "caseinato", "lactosa",
+            "yogur", "proteína de leche",
+            // IT
+            "latte", "latte in polvere", "latte scremato", "latte intero", "siero di latte",
+            "burro", "panna", "formaggio", "caseina", "lattosio",
+            // PT
+            "leite", "leite em pó", "leite desnatado", "leite integral", "soro de leite",
+            "manteiga", "creme de leite", "queijo",
         ),
         AllergenCategory.EGG to listOf(
             "egg", "eggs", "egg white", "egg whites", "egg yolk", "egg yolks", "whole egg",
             "dried egg", "egg powder", "albumin", "ovalbumin", "lysozyme", "mayonnaise",
             "meringue", "globulin", "ovomucin", "ovomucoid", "vitellin",
             "trứng", "lòng trắng trứng", "lòng đỏ trứng",
+            // FR
+            "œuf", "œufs", "oeuf", "oeufs", "blanc d'œuf", "jaune d'œuf", "poudre d'œuf", "albumine",
+            // DE
+            "ei", "eier", "vollei", "eigelb", "eiweiß", "eiweiss", "eiklar", "hühnerei", "eierpulver",
+            // ES
+            "huevo", "huevos", "clara de huevo", "yema de huevo", "huevo en polvo", "ovoalbúmina", "albúmina",
+            // IT
+            "uovo", "uova", "albume", "tuorlo", "uovo in polvere",
+            // PT
+            "ovo", "ovos", "clara de ovo", "gema de ovo", "ovo em pó",
         ),
         AllergenCategory.FISH to listOf(
             "fish", "salmon", "tuna", "cod", "anchovy", "anchovies", "halibut", "sardine",
             "sardines", "trout", "mackerel", "tilapia", "haddock", "pollock", "bass",
             "flounder", "snapper", "swordfish", "fish sauce", "fish oil", "fish gelatin", "isinglass",
-            "cá", "nước mắm", "dầu cá",
+            "cá", "cá hồi", "cá ngừ", "cá trích", "cá cơm", "thịt cá", "bột cá", "nước mắm", "dầu cá",
+            // FR
+            "poisson", "poissons", "saumon", "thon", "cabillaud", "morue", "anchois",
+            "maquereau", "truite", "huile de poisson",
+            // DE
+            "fisch", "fische", "lachs", "thunfisch", "kabeljau", "dorsch", "sardelle",
+            "sardellen", "makrele", "forelle", "fischöl", "fischsauce",
+            // ES
+            "pescado", "pescados", "salmón", "atún", "bacalao", "anchoa", "anchoas",
+            "sardina", "sardinas", "caballa", "trucha", "aceite de pescado",
+            // IT
+            "pesce", "pesci", "salmone", "tonno", "merluzzo", "acciuga", "acciughe",
+            "sgombro", "trota",
+            // PT
+            "peixe", "peixes", "salmão", "atum", "bacalhau", "anchova", "sardinha", "cavala", "truta",
         ),
         AllergenCategory.CRUSTACEANS to listOf(
             "crustacean", "crustaceans", "shrimp", "prawn", "prawns", "crab", "lobster",
             "crawfish", "crayfish", "krill", "shrimp paste", "crab extract",
-            "tôm", "cua", "giáp xác", "mắm tôm",
+            "tôm", "cua", "thịt cua", "bột cua", "giáp xác", "mắm tôm",
+            // FR
+            "crustacé", "crustacés", "crevette", "crevettes", "crabe", "homard", "langouste", "langoustine", "écrevisse",
+            // DE
+            "krebstiere", "krustentiere", "garnele", "garnelen", "krabbe", "krabben", "hummer", "languste", "flusskrebs",
+            // ES
+            "crustáceo", "crustáceos", "gamba", "gambas", "camarón", "camarones", "langostino", "langostinos", "cangrejo", "bogavante", "langosta",
+            // IT
+            "crostacei", "gambero", "gamberi", "gamberetto", "gamberetti", "granchio", "astice", "aragosta", "scampi",
+            // PT
+            "crustáceo", "crustáceos", "camarão", "camarões", "caranguejo", "lagosta", "lavagante",
         ),
         AllergenCategory.TREE_NUTS to listOf(
             "tree nut", "tree nuts", "almond", "almonds", "walnut", "walnuts", "cashew", "cashews",
@@ -153,11 +278,39 @@ object ProfileFitEvaluator {
             "brazil nut", "brazil nuts", "hazelnut", "hazelnuts", "chestnut", "chestnuts",
             "pine nut", "pine nuts", "praline", "marzipan",
             "hạt hạnh nhân", "hạt óc chó", "hạt điều", "hạt dẻ", "hạt dẻ cười", "hạt macca",
+            // FR
+            "fruits à coque", "amande", "amandes", "noisette", "noisettes", "noix",
+            "noix de cajou", "noix de pécan", "pistache", "pistaches", "noix de macadamia",
+            "noix du brésil", "pignon", "pignons", "châtaigne", "marron",
+            // DE
+            "schalenfrüchte", "nüsse", "mandel", "mandeln", "haselnuss", "haselnüsse",
+            "walnuss", "walnüsse", "cashewkerne", "pekannuss", "pekannüsse", "pistazie",
+            "pistazien", "paranuss", "paranüsse", "macadamianuss", "pinienkerne",
+            // ES
+            "frutos de cáscara", "frutos secos", "almendra", "almendras", "avellana", "avellanas",
+            "nuez", "nueces", "anacardo", "anacardos", "pistacho", "pistachos", "piñón", "piñones",
+            "castaña", "castañas",
+            // IT
+            "frutta a guscio", "mandorla", "mandorle", "nocciola", "nocciole", "noce", "noci",
+            "anacardi", "pistacchio", "pistacchi", "pinoli", "castagna",
+            // PT
+            "frutos de casca rija", "amêndoa", "amêndoas", "avelã", "avelãs", "noz", "nozes",
+            "castanha de caju", "castanha-do-pará", "pinhão",
         ),
         AllergenCategory.PEANUT to listOf(
             "peanut", "peanuts", "peanut butter", "peanut oil", "peanut flour",
             "groundnut", "groundnuts", "arachis oil", "beer nuts",
-            "đậu phộng", "lạc", "bơ đậu phộng", "dầu đậu phộng",
+            "đậu phộng", "lạc", "hạt lạc", "bơ lạc", "dầu lạc", "bơ đậu phộng", "dầu đậu phộng",
+            // FR
+            "arachide", "arachides", "cacahuète", "cacahuètes", "huile d'arachide", "beurre de cacahuète",
+            // DE
+            "erdnuss", "erdnüsse", "erdnussöl", "erdnussbutter", "erdnussmehl",
+            // ES
+            "cacahuete", "cacahuetes", "cacahuate", "cacahuates", "maní", "aceite de cacahuete", "mantequilla de maní",
+            // IT
+            "arachidi", "olio di arachidi", "burro di arachidi",
+            // PT
+            "amendoim", "amendoins", "óleo de amendoim", "manteiga de amendoim",
         ),
         AllergenCategory.WHEAT_GLUTEN to listOf(
             "wheat", "gluten", "wheat flour", "wheat starch", "wheat bran", "wheat germ",
@@ -165,30 +318,94 @@ object ProfileFitEvaluator {
             "couscous", "emmer", "einkorn", "barley", "malt", "barley malt", "rye",
             "triticale", "vital wheat gluten",
             "lúa mì", "bột mì", "lúa mạch",
+            // FR
+            "blé", "farine de blé", "amidon de blé", "orge", "seigle", "épeautre", "froment", "semoule",
+            // DE
+            "weizen", "weizenmehl", "weizenstärke", "weizeneiweiß", "gerste", "gerstenmalz",
+            "roggen", "dinkel", "hartweizen", "hartweizengrieß",
+            // ES
+            "trigo", "harina de trigo", "almidón de trigo", "cebada", "malta de cebada",
+            "centeno", "espelta", "sémola",
+            // IT
+            "grano", "frumento", "farina di grano", "farina di frumento", "orzo", "segale",
+            "semola", "glutine",
+            // PT
+            "farinha de trigo", "amido de trigo", "cevada", "centeio", "glúten",
         ),
         AllergenCategory.SOY to listOf(
             "soy", "soya", "soybean", "soybeans", "soy lecithin", "soy protein",
             "soy protein isolate", "soy sauce", "tofu", "edamame", "tempeh", "miso",
             "tamari", "textured vegetable protein", "tvp", "soy flour",
             "đậu nành", "đậu tương", "nước tương", "tàu hũ", "đậu phụ",
+            // FR
+            "soja", "lécithine de soja", "protéine de soja", "farine de soja", "sauce soja",
+            // DE
+            "sojabohnen", "sojalecithin", "sojalecithine", "sojaprotein", "sojaeiweiß",
+            "sojamehl", "sojasauce", "sojasoße",
+            // ES
+            "lecitina de soja", "proteína de soja", "harina de soja", "salsa de soja",
+            // IT
+            "soia", "lecitina di soia", "proteine di soia", "farina di soia", "salsa di soia",
+            // PT
+            "farinha de soja", "molho de soja",
         ),
         AllergenCategory.SESAME to listOf(
             "sesame", "sesame seed", "sesame seeds", "sesame oil", "tahini", "sesamol",
-            "sesamum indicum", "mè", "vừng", "dầu mè", "dầu vừng",
+            "sesamum indicum", "mè", "hạt mè", "mè rang", "mè trắng", "mè đen", "vừng", "dầu mè", "dầu vừng",
+            // FR
+            "sésame", "graines de sésame", "huile de sésame",
+            // DE
+            "sesam", "sesamsamen", "sesamöl",
+            // ES
+            "sésamo", "ajonjolí", "semillas de sésamo", "aceite de sésamo",
+            // IT
+            "sesamo", "semi di sesamo", "olio di sesamo",
+            // PT
+            "gergelim", "sementes de gergelim", "óleo de gergelim",
         ),
         AllergenCategory.CELERY to listOf(
             "celery", "celery seed", "celery seeds", "celery salt", "celery rib",
             "celery stalk", "celery juice", "celeriac", "cần tây",
+            // FR
+            "céleri", "céleri-rave", "sel de céleri",
+            // DE
+            "sellerie", "knollensellerie", "stangensellerie", "selleriesalz",
+            // ES
+            "apio", "sal de apio",
+            // IT
+            "sedano", "sale di sedano",
+            // PT
+            "aipo", "salsão",
         ),
         AllergenCategory.MUSTARD to listOf(
             "mustard", "mustard seed", "mustard seeds", "mustard powder", "mustard flour",
             "mustard oil", "dijon mustard", "mù tạt", "hạt mù tạt",
+            // FR
+            "moutarde", "graines de moutarde",
+            // DE
+            "senf", "senfsaat", "senfkörner", "senfmehl",
+            // ES
+            "mostaza", "semillas de mostaza",
+            // IT
+            "senape", "semi di senape",
+            // PT
+            "mostarda", "sementes de mostarda",
         ),
         AllergenCategory.SULPHITES to listOf(
             "sulphite", "sulphites", "sulfite", "sulfites", "sulphur dioxide", "sulfur dioxide",
             "sodium sulfite", "sodium bisulfite", "sodium metabisulfite", "potassium bisulfite",
             "potassium metabisulfite", "e220", "e221", "e222", "e223", "e224", "e226", "e227", "e228",
             "lưu huỳnh điôxít", "chất bảo quản sulfite",
+            // FR
+            "dioxyde de soufre", "anhydride sulfureux", "métabisulfite",
+            // DE
+            "sulfit", "schwefeldioxid", "natriumsulfit", "natriummetabisulfit", "kaliummetabisulfit",
+            // ES
+            "sulfito", "sulfitos", "dióxido de azufre", "anhídrido sulfuroso", "metabisulfito",
+            // IT
+            "solfito", "solfiti", "anidride solforosa", "biossido di zolfo", "metabisolfito",
+            // PT
+            "dióxido de enxofre", "metabissulfito",
         ),
         AllergenCategory.LUPIN to listOf(
             "lupin",
@@ -199,23 +416,37 @@ object ProfileFitEvaluator {
             "lupin bean",
             "lupin beans",
             "đậu lupin",
+            // FR
+            "farine de lupin", "graines de lupin",
+            // DE
+            "lupinen", "lupinenmehl", "lupineneiweiß",
+            // ES
+            "altramuz", "altramuces", "harina de altramuz",
+            // IT
+            "lupino", "lupini", "farina di lupini",
+            // PT
+            "tremoço", "tremoços", "farinha de tremoço",
         ),
         AllergenCategory.MOLLUSCS to listOf(
             "mollusc", "molluscs", "mollusk", "mollusks", "clam", "clams", "mussel", "mussels",
             "oyster", "oysters", "scallop", "scallops", "squid", "calamari", "octopus",
             "snail", "snails", "escargot", "abalone", "cuttlefish", "oyster sauce",
             "thân mềm", "nghêu", "sò", "ốc", "hến", "mực", "bạch tuộc", "hàu", "dầu hào",
+            // FR
+            "mollusque", "mollusques", "moule", "moules", "huître", "huîtres",
+            "calamar", "calmar", "poulpe", "seiche", "palourde", "coquille saint-jacques",
+            // DE
+            "weichtiere", "muschel", "muscheln", "miesmuscheln", "auster", "austern",
+            "tintenfisch", "kalmar", "oktopus", "schnecken",
+            // ES
+            "molusco", "moluscos", "mejillón", "mejillones", "ostra", "ostras",
+            "almeja", "almejas", "calamares", "pulpo", "sepia", "vieira",
+            // IT
+            "molluschi", "cozze", "ostriche", "vongole", "polpo", "seppia", "capesante",
+            // PT
+            "mexilhão", "mexilhões", "amêijoa", "lula", "polvo", "choco",
         ),
     )
-
-    // Precompiled regex boundary patterns for categories
-    private val categoryPatterns: Map<AllergenCategory, List<Pair<String, Regex>>> by lazy {
-        CATEGORY_MEMBERS.mapValues { (_, terms) ->
-            terms.sortedByDescending { it.length }.map { term ->
-                term to Regex("\\b${Regex.escape(term)}\\b", RegexOption.IGNORE_CASE)
-            }
-        }
-    }
 
     private val sweetenerPatterns: List<Pair<String, Regex>> by lazy {
         NON_NUTRITIVE_SWEETENERS.sortedByDescending { it.length }.map { term ->
@@ -236,40 +467,190 @@ object ProfileFitEvaluator {
     }
 
     /**
+     * Folds Vietnamese and European Latin diacritics + ligatures for case/diacritic-insensitive matching.
+     */
+    internal fun foldForMatching(text: String): String {
+        val stripped = DiacriticUtils.stripDiacritics(text.lowercase().trim())
+        val sb = StringBuilder(stripped.length)
+        for (c in stripped) {
+            when (c) {
+                'ä', 'å' -> sb.append('a')
+                'æ' -> sb.append("ae")
+                'ç' -> sb.append('c')
+                'ë' -> sb.append('e')
+                'î', 'ï' -> sb.append('i')
+                'ñ' -> sb.append('n')
+                'ö', 'ø' -> sb.append('o')
+                'œ' -> sb.append("oe")
+                'ß' -> sb.append("ss")
+                'û', 'ü' -> sb.append('u')
+                'ÿ' -> sb.append('y')
+                else -> sb.append(c)
+            }
+        }
+        return sb.toString()
+    }
+
+    /**
+     * Splits a composite ingredient token (e.g. "Milk Chocolate (Sugar, Cocoa Butter, Whole Milk Powder)")
+     * into its head phrase plus recursively expanded parenthetical sub-tokens split on commas/semicolons.
+     * Ensures false-positive whitelists only suppress the sub-token they actually describe.
+     */
+    fun expandCompositeToken(token: String): List<String> {
+        val trimmed = token.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        if (!trimmed.contains('(') && !trimmed.contains('[') && !trimmed.contains('{')) {
+            return listOf(trimmed)
+        }
+
+        val subTokens = mutableListOf<String>()
+        val outside = StringBuilder()
+        var i = 0
+        while (i < trimmed.length) {
+            val c = trimmed[i]
+            if (c == '(' || c == '[' || c == '{') {
+                val closeChar = when (c) {
+                    '(' -> ')'
+                    '[' -> ']'
+                    else -> '}'
+                }
+                val headChunk = outside.toString().trim().trimEnd(',', ';', ':', '-')
+                if (headChunk.isNotEmpty()) {
+                    subTokens.add(headChunk)
+                }
+                outside.clear()
+
+                var depth = 1
+                var j = i + 1
+                while (j < trimmed.length && depth > 0) {
+                    val ch = trimmed[j]
+                    if (ch == c) {
+                        depth++
+                    } else if (ch == closeChar) {
+                        depth--
+                    }
+                    j++
+                }
+                val innerEnd = if (depth == 0) j - 1 else trimmed.length
+                val inner = trimmed.substring(i + 1, innerEnd)
+                for (part in splitTopLevelDelimiters(inner)) {
+                    subTokens.addAll(expandCompositeToken(part))
+                }
+                i = j
+            } else {
+                outside.append(c)
+                i++
+            }
+        }
+
+        val trailing = outside.toString().trim().trimStart(',', ';', ':', '-').trim()
+        if (trailing.isNotEmpty()) {
+            subTokens.add(trailing)
+        }
+
+        return subTokens.distinct()
+    }
+
+    private fun splitTopLevelDelimiters(text: String): List<String> {
+        val parts = mutableListOf<String>()
+        val current = StringBuilder()
+        var depth = 0
+        for (c in text) {
+            when (c) {
+                '(', '[', '{' -> {
+                    depth++
+                    current.append(c)
+                }
+
+                ')', ']', '}' -> {
+                    if (depth > 0) depth--
+                    current.append(c)
+                }
+
+                ',', ';', '、', '，', '；' -> {
+                    if (depth == 0) {
+                        val part = current.toString().trim()
+                        if (part.isNotEmpty()) parts.add(part)
+                        current.clear()
+                    } else {
+                        current.append(c)
+                    }
+                }
+
+                else -> current.append(c)
+            }
+        }
+        val last = current.toString().trim()
+        if (last.isNotEmpty()) parts.add(last)
+        return parts
+    }
+
+    private fun wordBoundaryRegex(target: String): Regex = Regex("(?i)(?:^|[^\\p{L}\\p{N}])${Regex.escape(target)}(?:$|[^\\p{L}\\p{N}])")
+
+    private fun containsWordExact(cleanText: String, target: String): Boolean {
+        if (cleanText.isEmpty() || target.isEmpty()) return false
+        if (cleanText == target) return true
+        return wordBoundaryRegex(target).containsMatchIn(cleanText)
+    }
+
+    private fun maskPhrase(text: String, phrase: String): String {
+        if (text.isEmpty() || phrase.isEmpty()) return text
+        val regex = Regex("(?i)(^|[^\\p{L}\\p{N}])${Regex.escape(phrase)}(?=$|[^\\p{L}\\p{N}])")
+        return regex.replace(text) { match -> "${match.groupValues[1]} " }.trim()
+    }
+
+    /**
      * Checks if a token contains a keyword matching Unicode-safe word boundaries.
-     * Prevents false positives while supporting non-ASCII scripts (Vietnamese accents, etc.).
+     * Folds diacritics on both token and keyword (except for ultra-short ambiguous terms).
      */
     fun matchesWord(text: String, keyword: String): Boolean {
-        val clean = text.lowercase().trim()
-        val target = keyword.lowercase().trim()
-        if (clean.isEmpty() || target.isEmpty()) return false
-        if (clean == target) return true
-        val regex = Regex("(?i)(?:^|[^\\p{L}\\p{N}])${Regex.escape(target)}(?:$|[^\\p{L}\\p{N}])")
-        return regex.containsMatchIn(clean)
+        val rawText = text.lowercase().trim()
+        val rawKeyword = keyword.lowercase().trim()
+        if (rawText.isEmpty() || rawKeyword.isEmpty()) return false
+        val useExactDiacritics = rawKeyword in DIACRITIC_SENSITIVE_TERMS
+        val clean = if (useExactDiacritics) rawText else foldForMatching(rawText)
+        val target = if (useExactDiacritics) rawKeyword else foldForMatching(rawKeyword)
+        return containsWordExact(clean, target)
     }
 
     /**
      * Checks if a token matches an allergen category using token/phrase boundaries
-     * while respecting the false-positive whitelist.
+     * while respecting the false-positive whitelist per sub-token.
+     * Composite tokens (e.g. "Milk Chocolate (Sugar, Cocoa Butter, Whole Milk Powder)") are split
+     * into head + parenthetical sub-tokens first so a whitelisted sub-token never suppresses siblings.
      */
     fun matchAllergenCategory(token: String, category: AllergenCategory): String? {
-        val clean = token.lowercase().trim()
-        if (clean.isEmpty()) return null
+        val subTokens = expandCompositeToken(token)
+        if (subTokens.isEmpty()) return null
 
-        // Check false-positive whitelist first
-        val whitelist = FALSE_POSITIVE_WHITELIST[category]
-        if (whitelist != null) {
+        val whitelist = FALSE_POSITIVE_WHITELIST[category].orEmpty().sortedByDescending { it.length }
+        val terms = CATEGORY_MEMBERS[category] ?: return null
+
+        for (subToken in subTokens) {
+            var maskedRaw = subToken.lowercase().trim()
+            var maskedFolded = foldForMatching(subToken)
+            if (maskedFolded.isEmpty()) continue
+
             for (fp in whitelist) {
-                if (matchesWord(clean, fp)) {
-                    return null
+                val foldedFp = foldForMatching(fp)
+                if (containsWordExact(maskedFolded, foldedFp)) {
+                    maskedFolded = maskPhrase(maskedFolded, foldedFp)
+                    maskedRaw = maskPhrase(maskedRaw, fp.lowercase().trim())
                 }
             }
-        }
 
-        val terms = CATEGORY_MEMBERS[category] ?: return null
-        for (term in terms) {
-            if (matchesWord(clean, term)) {
-                return term
+            if (maskedFolded.isEmpty()) continue
+
+            for (term in terms) {
+                val rawTerm = term.lowercase().trim()
+                val matched = if (rawTerm in DIACRITIC_SENSITIVE_TERMS) {
+                    containsWordExact(maskedRaw, rawTerm)
+                } else {
+                    containsWordExact(maskedFolded, foldForMatching(rawTerm))
+                }
+                if (matched) {
+                    return term
+                }
             }
         }
         return null
@@ -385,6 +766,10 @@ object ProfileFitEvaluator {
         val lower = trimmed.lowercase()
         val stripped = DiacriticUtils.stripDiacritics(lower)
         val hasIngredientsHeader = lower.contains("ingredients") ||
+            stripped.contains("ingredients") ||
+            lower.contains("zutaten") ||
+            lower.contains("ingredientes") ||
+            lower.contains("ingredienti") ||
             lower.contains("thành phần") ||
             stripped.contains("thanh phan") ||
             lower.contains("원재료") ||
@@ -399,10 +784,18 @@ object ProfileFitEvaluator {
             when {
                 lower.contains("ingredients:") -> trimmed.substring(lower.indexOf("ingredients:") + 12)
                 lower.contains("ingredients") -> trimmed.substring(lower.indexOf("ingredients") + 11)
+                stripped.contains("ingredients:") -> stripped.substring(stripped.indexOf("ingredients:") + 12)
+                stripped.contains("ingredients") -> stripped.substring(stripped.indexOf("ingredients") + 11)
+                lower.contains("zutaten:") -> trimmed.substring(lower.indexOf("zutaten:") + 8)
+                lower.contains("zutaten") -> trimmed.substring(lower.indexOf("zutaten") + 7)
+                lower.contains("ingredientes:") -> trimmed.substring(lower.indexOf("ingredientes:") + 13)
+                lower.contains("ingredientes") -> trimmed.substring(lower.indexOf("ingredientes") + 12)
+                lower.contains("ingredienti:") -> trimmed.substring(lower.indexOf("ingredienti:") + 12)
+                lower.contains("ingredienti") -> trimmed.substring(lower.indexOf("ingredienti") + 11)
                 lower.contains("thành phần:") -> trimmed.substring(lower.indexOf("thành phần:") + 11)
                 lower.contains("thành phần") -> trimmed.substring(lower.indexOf("thành phần") + 10)
-                stripped.contains("thanh phan:") -> trimmed.substring(stripped.indexOf("thanh phan:") + 11)
-                stripped.contains("thanh phan") -> trimmed.substring(stripped.indexOf("thanh phan") + 10)
+                stripped.contains("thanh phan:") -> stripped.substring(stripped.indexOf("thanh phan:") + 11)
+                stripped.contains("thanh phan") -> stripped.substring(stripped.indexOf("thanh phan") + 10)
                 else -> trimmed
             }
                 .substringBefore("Nutrition Facts")
@@ -442,6 +835,7 @@ object ProfileFitEvaluator {
         val portionInfo: PortionInfo,
         val userProfile: UserProfile,
         val language: AppLanguage,
+        val containsTokens: List<String> = emptyList(),
     )
 
     data class FlagEvaluation(
@@ -460,27 +854,26 @@ object ProfileFitEvaluator {
         val userAllergens = input.userProfile.allergies.map { it.toCategory() }.toSet()
         val customAllergens = input.userProfile.customAllergens.filter { it.isNotBlank() }
         val exceptions = input.userProfile.ingredientExceptions.map { it.lowercase().trim() }.toSet()
-        val activePackCategories = MarketPacks.activeCategories(
-            market = input.userProfile.selectedMarket,
-            importedFoodMode = input.userProfile.importedFoodMode,
-        )
 
-        // Effective categories to match against: intersection of user declared allergens and active pack categories
-        val declaredCategories = userAllergens.filter { activePackCategories.contains(it) }.toSet()
+        // Hard safety rule (A3): user-declared allergies are ALWAYS evaluated regardless of market pack.
+        // Market packs may add categories elsewhere, never remove user-declared ones.
+        val declaredCategories = userAllergens
 
-        // 1. Check CONTAINS_YOURS (Declared allergen directly matches)
+        // 1. Check CONTAINS_YOURS (Declared allergen directly matches in ingredients OR CONTAINS declarations)
         // Hard rule: user exceptions NEVER suppress a CONTAINS_YOURS direct allergen match
         val directAllergenMatches = mutableListOf<String>()
         val directMatchLines = mutableListOf<String>()
+        val directCandidateTokens = (input.ingredientTokens + input.containsTokens).distinct()
 
-        for (token in input.ingredientTokens) {
-            val lowerToken = token.lowercase().trim()
+        for (token in directCandidateTokens) {
+            val lowerToken = foldForMatching(token)
             val isPrecautionaryToken = lowerToken.startsWith("may contain") ||
                 lowerToken.startsWith("made in a facility") ||
                 lowerToken.startsWith("manufactured in a facility") ||
                 lowerToken.startsWith("traces of") ||
-                lowerToken.startsWith("có thể chứa") ||
-                lowerToken.startsWith("sản xuất tại")
+                lowerToken.startsWith("co the chua") ||
+                lowerToken.startsWith("san xuat tai") ||
+                lowerToken.startsWith("san xuat tren cung day chuyen")
             if (isPrecautionaryToken) continue
 
             for (category in declaredCategories) {
@@ -646,7 +1039,7 @@ object ProfileFitEvaluator {
         // 1. Sodium Flag
         if (enabledFlags.contains(AttentionFlag.SODIUM)) {
             val sodiumFact = nutritionFacts.firstOrNull { it.name.contains("Sodium", ignoreCase = true) || it.name.contains("Natri", ignoreCase = true) }
-            val sodiumMg = sodiumFact?.amount?.substringBefore(" ")?.toDoubleOrNull() ?: 0.0
+            val sodiumMg = sodiumFact?.amount?.let { PortionMath.parseAmountInMg(it) } ?: 0.0
             val sodiumWholePackMg = sodiumMg * servings
 
             // Check if sodium is exempted
@@ -655,7 +1048,7 @@ object ProfileFitEvaluator {
                 val exceedsPerServing = sodiumMg >= SODIUM_HIGH_THRESHOLD_MG
                 val exceedsWholePack = sodiumWholePackMg >= SODIUM_HIGH_THRESHOLD_MG
                 if (exceedsPerServing || exceedsWholePack) {
-                    val label = if (language == AppLanguage.VIETNAMESE) "Natri (${sodiumMg.toInt()}mg)" else "Sodium (${sodiumMg.toInt()}mg)"
+                    val label = if (language == AppLanguage.VIETNAMESE) "Natri (${sodiumMg.roundToInt()}mg)" else "Sodium (${sodiumMg.roundToInt()}mg)"
                     results.add(
                         FlagEvaluation(
                             flag = AttentionFlag.SODIUM,
@@ -674,7 +1067,7 @@ object ProfileFitEvaluator {
             val addedSugarFact = nutritionFacts.firstOrNull {
                 it.name.contains("Added Sugar", ignoreCase = true) || it.name.contains("Đường bổ sung", ignoreCase = true)
             }
-            val addedSugarsG = addedSugarFact?.amount?.substringBefore(" ")?.toDoubleOrNull() ?: 0.0
+            val addedSugarsG = addedSugarFact?.amount?.let { PortionMath.parseAmountInGrams(it) } ?: 0.0
             val addedSugarsWholePackG = addedSugarsG * servings
 
             val isExempt = exceptions.contains("added sugar") || exceptions.contains("added sugars") || exceptions.contains("đường bổ sung")

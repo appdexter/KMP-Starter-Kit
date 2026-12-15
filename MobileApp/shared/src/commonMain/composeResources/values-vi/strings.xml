@@ -214,6 +214,7 @@
     <string name="result_warning_contains_generic">Chứa thành phần dị ứng — không phù hợp với hồ sơ của bạn.</string>
     <string name="result_warning_cannot_rule_out">Có thể chứa %1$s — cảnh báo phòng ngừa dị ứng.</string>
     <string name="result_warning_cannot_rule_out_generic">Không thể loại trừ dị ứng — vui lòng kiểm tra kỹ bao bì.</string>
+    <string name="result_warning_not_enough_info">Không thể đọc đầy đủ nhãn — vui lòng kiểm tra trực tiếp bao bì trước khi dùng.</string>
     <string name="compare_sugar_zero">0 thìa cà phê</string>
     <string name="compare_sugar_teaspoons">≈ %1$s thìa cà phê đường</string>
     <string name="compare_daily_needs">≈ %1$d%% nhu cầu/ngày</string>

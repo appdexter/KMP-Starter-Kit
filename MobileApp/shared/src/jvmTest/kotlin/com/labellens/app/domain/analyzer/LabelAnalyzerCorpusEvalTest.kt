@@ -17,9 +17,22 @@ class LabelAnalyzerCorpusEvalTest {
 
     private val analyzer = LabelAnalyzer()
 
-    // Test profile with all 9 allergens active to test sensitivity & detection
+    // Test profile with the 9 US major allergens matching the eval/corpus ground-truth schema
+    // (Allergen.entries later grew to 14 EU allergens; under A3, user-declared allergies are
+    // always evaluated regardless of market pack, so including SULPHITES would rightfully flag
+    // heldout04_spicy_sriracha_sauce's explicit "Sodium Bisulfite" / "CONTAINS: Sulfites.")
     private val allAllergensProfile = UserProfile(
-        allergies = Allergen.entries.toSet(),
+        allergies = setOf(
+            Allergen.PEANUT,
+            Allergen.MILK,
+            Allergen.EGG,
+            Allergen.SOY,
+            Allergen.WHEAT_GLUTEN,
+            Allergen.FISH,
+            Allergen.SHELLFISH,
+            Allergen.SESAME,
+            Allergen.TREE_NUTS,
+        ),
     )
 
     data class GroundTruth(

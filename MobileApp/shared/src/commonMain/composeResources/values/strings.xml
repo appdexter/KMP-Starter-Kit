@@ -214,6 +214,7 @@
     <string name="result_warning_contains_generic">Contains allergens — not suitable for your profile.</string>
     <string name="result_warning_cannot_rule_out">May contain %1$s — cannot rule out allergens.</string>
     <string name="result_warning_cannot_rule_out_generic">Cannot rule out allergens — check package carefully.</string>
+    <string name="result_warning_not_enough_info">Couldn't read the full label — check the physical package before eating.</string>
     <string name="compare_sugar_zero">0 teaspoons of sugar</string>
     <string name="compare_sugar_teaspoons">≈ %1$s teaspoons of sugar</string>
     <string name="compare_daily_needs">≈ %1$d%% of daily needs</string>

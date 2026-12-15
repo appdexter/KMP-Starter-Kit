@@ -69,6 +69,7 @@ import com.labellens.app.domain.analyzer.LocalComparisonHelper
 import com.labellens.app.domain.analyzer.ProductNameSanitizer
 import com.labellens.app.domain.analyzer.ScanSummaryLocalizer
 import com.labellens.app.domain.model.AppLanguage
+import com.labellens.app.domain.model.FitHeaderInfo
 import com.labellens.app.domain.model.FlagSeverity
 import com.labellens.app.domain.model.FlaggedItem
 import com.labellens.app.domain.model.LabelAnalysisResult
@@ -107,6 +108,7 @@ import com.labellens.app.generated.resources.result_warning_cannot_rule_out_gene
 import com.labellens.app.generated.resources.result_warning_contains
 import com.labellens.app.generated.resources.result_warning_contains_generic
 import com.labellens.app.generated.resources.result_warning_for_you_label
+import com.labellens.app.generated.resources.result_warning_not_enough_info
 import com.labellens.app.presentation.navigation.ResultScreenRoute
 import org.jetbrains.compose.resources.painterResource
 import org.jetbrains.compose.resources.stringResource
@@ -182,6 +184,13 @@ fun ResultScreen(
         result.fullBreakdown.filter { it.canonicalName.isNotBlank() }
     }
 
+    val warningBannerData = remember(result.fitHeader, result.uncertaintyNotes) {
+        buildPersonalWarningBannerData(
+            fitHeader = result.fitHeader,
+            uncertaintyNotes = result.uncertaintyNotes,
+        )
+    }
+
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
@@ -247,13 +256,11 @@ fun ResultScreen(
             )
         }
 
-        // 4. Personal Warning Banner (light red, warning icon): shown ONLY for CONTAINS_YOURS and CANNOT_RULE_OUT
-        val fitState = result.fitHeader?.state
-        if (fitState == ProfileFitState.CONTAINS_YOURS || fitState == ProfileFitState.CANNOT_RULE_OUT) {
+        // 4. Personal Warning Banner: shown for CONTAINS_YOURS, CANNOT_RULE_OUT, NOT_ENOUGH_INFO, or uncertainty notes
+        if (warningBannerData != null) {
             item {
                 PersonalWarningBanner(
-                    fitHeader = result.fitHeader,
-                    fitState = fitState,
+                    bannerData = warningBannerData,
                     onFixClick = { viewModel.openFixDialog() },
                 )
             }
@@ -779,33 +786,93 @@ private fun VerdictCard(
     }
 }
 
+internal data class PersonalWarningBannerData(
+    val fitState: ProfileFitState,
+    val matchedTerms: List<String>,
+    val uncertaintyNotes: List<String>,
+) {
+    val formattedMatchedTerms: String
+        get() = matchedTerms.joinToString(", ")
+
+    val formattedUncertaintyNotes: String
+        get() = uncertaintyNotes.joinToString(" ")
+}
+
+internal fun buildPersonalWarningBannerData(
+    fitHeader: FitHeaderInfo?,
+    uncertaintyNotes: List<String> = emptyList(),
+): PersonalWarningBannerData? {
+    val cleanedNotes = uncertaintyNotes.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+    val fitState = fitHeader?.state
+    return when (fitState) {
+        ProfileFitState.CONTAINS_YOURS,
+        ProfileFitState.CANNOT_RULE_OUT,
+        -> {
+            val allTerms = fitHeader.matchedTerms
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .distinct()
+            PersonalWarningBannerData(
+                fitState = fitState,
+                matchedTerms = allTerms,
+                uncertaintyNotes = cleanedNotes,
+            )
+        }
+
+        ProfileFitState.NOT_ENOUGH_INFO -> {
+            PersonalWarningBannerData(
+                fitState = ProfileFitState.NOT_ENOUGH_INFO,
+                matchedTerms = emptyList(),
+                uncertaintyNotes = cleanedNotes,
+            )
+        }
+
+        else -> {
+            if (cleanedNotes.isNotEmpty()) {
+                PersonalWarningBannerData(
+                    fitState = ProfileFitState.NOT_ENOUGH_INFO,
+                    matchedTerms = emptyList(),
+                    uncertaintyNotes = cleanedNotes,
+                )
+            } else {
+                null
+            }
+        }
+    }
+}
+
 /**
  * 4. Personal Warning Banner (light red, warning icon, small label "Cảnh báo cho bạn" / "Warning for you"):
- * ONE short line derived from the fit state. Shown ONLY for CONTAINS_YOURS and CANNOT_RULE_OUT.
+ * Lists ALL matched allergens for CONTAINS_YOURS / CANNOT_RULE_OUT, and renders a visible
+ * incomplete-label warning for NOT_ENOUGH_INFO / uncertaintyNotes.
  */
 @Composable
 private fun PersonalWarningBanner(
-    fitHeader: com.labellens.app.domain.model.FitHeaderInfo?,
-    fitState: ProfileFitState,
+    bannerData: PersonalWarningBannerData,
     onFixClick: () -> Unit,
 ) {
-    val matchedTerm = fitHeader?.matchedTerms?.firstOrNull()?.trim().orEmpty()
+    val matchedTermsText = bannerData.formattedMatchedTerms
+    val uncertaintyText = bannerData.formattedUncertaintyNotes
 
-    val warningLine = when (fitState) {
+    val warningLine = when (bannerData.fitState) {
         ProfileFitState.CONTAINS_YOURS -> {
-            if (matchedTerm.isNotBlank()) {
-                stringResource(Res.string.result_warning_contains, matchedTerm)
+            if (matchedTermsText.isNotBlank()) {
+                stringResource(Res.string.result_warning_contains, matchedTermsText)
             } else {
                 stringResource(Res.string.result_warning_contains_generic)
             }
         }
 
         ProfileFitState.CANNOT_RULE_OUT -> {
-            if (matchedTerm.isNotBlank()) {
-                stringResource(Res.string.result_warning_cannot_rule_out, matchedTerm)
+            if (matchedTermsText.isNotBlank()) {
+                stringResource(Res.string.result_warning_cannot_rule_out, matchedTermsText)
             } else {
                 stringResource(Res.string.result_warning_cannot_rule_out_generic)
             }
+        }
+
+        ProfileFitState.NOT_ENOUGH_INFO -> {
+            stringResource(Res.string.result_warning_not_enough_info)
         }
 
         else -> ""
@@ -856,6 +923,17 @@ private fun PersonalWarningBanner(
                         lineHeight = 19.sp,
                     ),
                 )
+                if (uncertaintyText.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = uncertaintyText,
+                        style = AppTheme.typography.bodyExtraSmall.copy(
+                            fontWeight = FontWeight.Medium,
+                            color = Color(0xFF7A130D),
+                            lineHeight = 16.sp,
+                        ),
+                    )
+                }
             }
             Spacer(modifier = Modifier.width(8.dp))
             Surface(

@@ -18,6 +18,7 @@ import com.labellens.app.domain.model.ProductCategory
 import com.labellens.app.domain.model.ProductType
 import com.labellens.app.domain.model.ScanSource
 import com.labellens.app.domain.model.UserProfile
+import kotlin.math.roundToInt
 
 class LabelAnalyzer {
 
@@ -58,19 +59,18 @@ class LabelAnalyzer {
             }
         }
 
-        // Also check explicit "CONTAINS:" or allergen statements on label
-        val containsSection = extractContainsSection(normalizedText)
-        if (containsSection.isNotBlank()) {
-            val allergenTokens = containsSection.split(Regex("[,;、，\n.]"))
-                .map { it.replace("함유", "").replace("を含む", "").replace("由来", "").trim() }
-                .filter { it.isNotBlank() }
-            for (token in allergenTokens) {
-                val match = findBestMatch(token)
-                if (match != null && matchedIngredients.none { it.ingredient.canonicalName == match.canonicalName }) {
-                    matchedIngredients.add(MatchedItem(rawToken = token, ingredient = match))
-                }
+        // Also check explicit "CONTAINS:" / colon-less "CONTAINS <list>" or allergen statements on label
+        val containsTokens = extractContainsTokens(normalizedText)
+        for (token in containsTokens) {
+            val match = findBestMatch(token.text)
+            if (match != null &&
+                (token.hasExplicitDelimiter || match.allergenMatch != null) &&
+                matchedIngredients.none { it.ingredient.canonicalName == match.canonicalName }
+            ) {
+                matchedIngredients.add(MatchedItem(rawToken = token.text, ingredient = match))
             }
         }
+        val containsTokenTexts = containsTokens.map { it.text }.distinct()
 
         if (unclassifiedTokens.isNotEmpty() && matchedIngredients.isEmpty()) {
             uncertaintyNotes.add(AnalysisStrings.uncertaintyUnclassified(language, unclassifiedTokens.take(3).joinToString(", ")))
@@ -90,25 +90,28 @@ class LabelAnalyzer {
         val goodToKnow = mutableListOf<FlaggedItem>()
 
         // Personal Allergen checks (using Category & Member terms + Custom Allergens)
-        val activeCategories = com.labellens.app.domain.model.MarketPacks.activeCategories(userProfile.selectedMarket, userProfile.importedFoodMode)
+        // Hard safety rule (A3): user-declared allergies are ALWAYS evaluated regardless of market pack.
+        val directAllergenCandidateTokens = (rawTokens.map { it.text } + containsTokenTexts)
+            .distinct()
+            .filterNot { isPrecautionaryTokenText(it) }
         for (allergen in userProfile.allergies) {
             val category = allergen.toCategory()
-            if (!activeCategories.contains(category)) continue
-            val directTokenMatch = rawTokens.firstOrNull {
-                ProfileFitEvaluator.matchAllergenCategory(it.text, category) != null
+            val directTokenMatch = directAllergenCandidateTokens.firstOrNull {
+                ProfileFitEvaluator.matchAllergenCategory(it, category) != null
             }
             val match = matchedIngredients.firstOrNull { it.ingredient.allergenMatch == allergen }
             if (directTokenMatch != null || match != null) {
-                val matchedText = directTokenMatch?.text ?: match?.rawToken ?: allergen.displayName
+                val matchedText = directTokenMatch ?: match?.rawToken ?: allergen.displayName
                 val ingDisplayName = match?.ingredient?.displayName(language) ?: matchedText
-                if (watchOutForYou.none { it.relatedIngredient == ingDisplayName }) {
+                val allergenTitle = AnalysisStrings.allergenTitle(language, allergen)
+                if (watchOutForYou.none { it.title == allergenTitle }) {
                     watchOutForYou.add(
                         FlaggedItem(
-                            title = AnalysisStrings.allergenTitle(language, allergen),
+                            title = allergenTitle,
                             detail = AnalysisStrings.allergenDetail(language, ingDisplayName),
                             severity = FlagSeverity.PERSONAL_ALLERGEN,
                             relatedIngredient = ingDisplayName,
-                            verbatimSourceLine = directTokenMatch?.text ?: match?.rawToken,
+                            verbatimSourceLine = directTokenMatch ?: match?.rawToken,
                             isExceptionEligible = false,
                         ),
                     )
@@ -119,17 +122,17 @@ class LabelAnalyzer {
         // Custom Allergens
         for (custom in userProfile.customAllergens) {
             if (custom.isBlank()) continue
-            val tokenMatch = rawTokens.firstOrNull {
-                ProfileFitEvaluator.matchCustomAllergen(it.text, custom)
+            val tokenMatch = directAllergenCandidateTokens.firstOrNull {
+                ProfileFitEvaluator.matchCustomAllergen(it, custom)
             }
             if (tokenMatch != null) {
                 watchOutForYou.add(
                     FlaggedItem(
                         title = if (language == AppLanguage.VIETNAMESE) "Chứa $custom (Tùy chỉnh)" else "Contains $custom (Custom)",
-                        detail = if (language == AppLanguage.VIETNAMESE) "Tìm thấy trong thành phần (${tokenMatch.text}). Trùng khớp với chất dị ứng tùy chỉnh của bạn." else "Found in ingredients (${tokenMatch.text}). Matched against your custom allergen.",
+                        detail = if (language == AppLanguage.VIETNAMESE) "Tìm thấy trong thành phần ($tokenMatch). Trùng khớp với chất dị ứng tùy chỉnh của bạn." else "Found in ingredients ($tokenMatch). Matched against your custom allergen.",
                         severity = FlagSeverity.PERSONAL_ALLERGEN,
                         relatedIngredient = custom,
-                        verbatimSourceLine = tokenMatch.text,
+                        verbatimSourceLine = tokenMatch,
                         isExceptionEligible = false,
                     ),
                 )
@@ -411,7 +414,7 @@ class LabelAnalyzer {
         val addedSugarFact = nutritionFacts.firstOrNull {
             it.name.contains("Added Sugar", ignoreCase = true) || it.name.contains("Đường bổ sung", ignoreCase = true)
         }
-        val hasAddedSugarGrams = (addedSugarFact?.amount?.substringBefore(" ")?.toDoubleOrNull() ?: 0.0) > 0.0
+        val hasAddedSugarGrams = (addedSugarFact?.amount?.let { PortionMath.parseAmountInGrams(it) } ?: 0.0) > 0.0
         val hasMultipleSweeteners = sweetenerItems.size >= 2
         val hasAddedSugars = hasAddedSugarGrams || hasMultipleSweeteners
 
@@ -573,6 +576,7 @@ class LabelAnalyzer {
                 portionInfo = portionInfo,
                 userProfile = userProfile,
                 language = language,
+                containsTokens = containsTokenTexts,
             ),
         )
 
@@ -617,6 +621,9 @@ class LabelAnalyzer {
 
         private val START_MARKERS = listOf(
             "ingredients",
+            "ingredientes",
+            "ingredienti",
+            "zutaten",
             "thanh phan",
             "원재료명 및 함량",
             "원재료명",
@@ -821,7 +828,12 @@ class LabelAnalyzer {
                 if (beforeOk && afterOk) {
                     if (cutter == "contains" || cutter == "chua") {
                         val remainder = norm.substring(idx)
-                        if (remainder.contains(Regex("^(?:contains|chua)\\s*(?:less\\s+than\\s+2\\s*%|2\\s*%\\s*or\\s+less|it\\s+hon\\s+2\\s*%|2\\s*%\\s*tro\\s+xuong)"))) {
+                        if (remainder.contains(
+                                Regex(
+                                    "^(?:contains|chua)\\s*(?:less\\s+than\\s+[0-9]+(?:[.,][0-9]+)?\\s*%|under\\s+[0-9]+(?:[.,][0-9]+)?\\s*%|[0-9]+(?:[.,][0-9]+)?\\s*%\\s*or\\s+less|it\\s+hon\\s+[0-9]+(?:[.,][0-9]+)?\\s*%|duoi\\s+[0-9]+(?:[.,][0-9]+)?\\s*%|[0-9]+(?:[.,][0-9]+)?\\s*%\\s*tro\\s+xuong)",
+                                ),
+                            )
+                        ) {
                             searchFrom = idx + 1
                             continue
                         }
@@ -946,11 +958,24 @@ class LabelAnalyzer {
             }
         }
 
+        val cutLineRegex = Regex(
+            "(?i)(?:contains\\s*(?:less\\s+than\\s+[0-9]+(?:[.,][0-9]+)?\\s*%(?:\\s+of(?:\\s+the\\s+following)?)?|under\\s+[0-9]+(?:[.,][0-9]+)?\\s*%(?:\\s+of(?:\\s+the\\s+following)?)?|[0-9]+(?:[.,][0-9]+)?\\s*%\\s*or\\s+less(?:\\s+of(?:\\s+the\\s+following)?)?\\b)|chứa\\s*(?:ít\\s+hơn\\s+[0-9]+(?:[.,][0-9]+)?\\s*%|dưới\\s+[0-9]+(?:[.,][0-9]+)?\\s*%|[0-9]+(?:[.,][0-9]+)?\\s*%\\s*trở\\s+xuống)|chua\\s*(?:it\\s+hon\\s+[0-9]+(?:[.,][0-9]+)?\\s*%|duoi\\s+[0-9]+(?:[.,][0-9]+)?\\s*%|[0-9]+(?:[.,][0-9]+)?\\s*%\\s*tro\\s+xuong))\\s*:?",
+        )
+
         if (candidateSection.isNullOrBlank()) {
+            // Standalone minor-ingredient clause without an Ingredients header (e.g. "Contains 1% or less of: Whey, Soy Lecithin")
+            val standaloneCutMatch = cutLineRegex.find(text)
+            if (standaloneCutMatch != null) {
+                val afterRaw = text.substring(standaloneCutMatch.range.last + 1).trim()
+                val afterTrimmed = applyEndCutters(afterRaw)
+                val standaloneTokens = tokenizeChunk(afterTrimmed, isAfterCutLine = true)
+                if (standaloneTokens.isNotEmpty()) {
+                    return ParsedIngredientsResult(tokens = standaloneTokens, cutLineIndex = 0)
+                }
+            }
             return ParsedIngredientsResult(tokens = emptyList(), cutLineIndex = null)
         }
 
-        val cutLineRegex = Regex("(?i)(?:contains\\s*(?:less\\s+than\\s+2\\s*%\\s+of|2\\s*%\\s*or\\s+less\\s+of|2\\s*%\\s*or\\s+less\\b)|chứa\\s*(?:ít\\s+hơn\\s+2\\s*%|2\\s*%\\s*trở\\s+xuống))")
         val cutMatch = cutLineRegex.find(candidateSection)
 
         val allTokens = if (cutMatch != null) {
@@ -988,54 +1013,209 @@ class LabelAnalyzer {
 
     private data class MatchedItem(val rawToken: String, val ingredient: KnowledgeIngredient)
 
-    private fun extractContainsSection(text: String): String {
+    private data class ContainsToken(
+        val text: String,
+        val hasExplicitDelimiter: Boolean,
+    )
+
+    private fun isPrecautionaryTokenText(token: String): Boolean {
+        val lower = DiacriticUtils.stripDiacritics(token.lowercase().trim())
+        return lower.startsWith("may contain") ||
+            lower.startsWith("made in a facility") ||
+            lower.startsWith("manufactured in a facility") ||
+            lower.startsWith("traces of") ||
+            lower.startsWith("co the chua") ||
+            lower.startsWith("san xuat tai") ||
+            lower.startsWith("san xuat tren cung day chuyen")
+    }
+
+    private fun extractContainsTokens(text: String): List<ContainsToken> {
+        val collected = LinkedHashMap<String, ContainsToken>()
+
+        fun addTokensFromClause(clause: String, hasExplicitDelimiter: Boolean) {
+            val truncated = truncateContainsClause(clause, stopOnSingleNewline = !hasExplicitDelimiter)
+            for (rawPart in splitContainsClause(truncated)) {
+                val cleaned = rawPart
+                    .replace("함유", "")
+                    .replace("を含む", "")
+                    .replace("由来", "")
+                    .trim()
+                    .trimStart('•', '-', '*', ':', '：', ',')
+                    .trimEnd('.', ';', ':', ',')
+                    .trim()
+                if (cleaned.length < 2) continue
+                if (isPrecautionaryTokenText(cleaned)) continue
+                val key = DiacriticUtils.stripDiacritics(cleaned.lowercase())
+                val existing = collected[key]
+                if (existing == null || (!existing.hasExplicitDelimiter && hasExplicitDelimiter)) {
+                    collected[key] = ContainsToken(cleaned, hasExplicitDelimiter)
+                }
+            }
+        }
+
+        // 1. Explicit CJK allergen declaration headers
+        val cjkHeaders = listOf("알레르기 정보:", "알레르기:", "アレルギー物質:", "アレルゲン情報:")
         val lower = text.lowercase()
-        val stripped = DiacriticUtils.stripDiacritics(lower)
-        return when {
-            lower.contains("contains:") -> {
-                val after = text.substring(lower.indexOf("contains:") + 9)
-                after.substringBefore("MANUFACTURED IN")
-                    .substringBefore("Manufactured in")
-                    .substringBefore("MADE IN")
-                    .substringBefore("Made in")
-                    .substringBefore("DISTRIBUTED")
-                    .substringBefore("FREE OF")
-                    .substringBefore("\n\n")
+        for (header in cjkHeaders) {
+            var searchFrom = 0
+            while (searchFrom < lower.length) {
+                val idx = lower.indexOf(header, searchFrom)
+                if (idx == -1) break
+                val after = text.substring(idx + header.length)
+                addTokensFromClause(after, hasExplicitDelimiter = true)
+                searchFrom = idx + header.length
+            }
+        }
+
+        // 2. English & Vietnamese "CONTAINS:" / colon-less "CONTAINS <list>" / "CHỨA:" / "CHỨA <list>"
+        val containsRegex = Regex("(?i)(?:^|[^\\p{L}\\p{N}])(contains|chứa|chua)(?:$|(?=[^\\p{L}\\p{N}]))(\\s*[:：\\-])?\\s*")
+        val prefixRejectRegex = Regex("(?i)(?:^|\\s)(?:may|might|could|not|no|never|doesn't|does\\s+not|co\\s+the|khong)$")
+        val minorPercentRegex = Regex(
+            "(?i)^(?:less\\s+than\\s+[0-9]+(?:[.,][0-9]+)?\\s*%|under\\s+[0-9]+(?:[.,][0-9]+)?\\s*%|[0-9]+(?:[.,][0-9]+)?\\s*%\\s*or\\s+less|ít\\s+hơn\\s+[0-9]+(?:[.,][0-9]+)?\\s*%|it\\s+hon\\s+[0-9]+(?:[.,][0-9]+)?\\s*%|dưới\\s+[0-9]+(?:[.,][0-9]+)?\\s*%|duoi\\s+[0-9]+(?:[.,][0-9]+)?\\s*%|[0-9]+(?:[.,][0-9]+)?\\s*%\\s*(?:trở\\s+xuống|tro\\s+xuong))",
+        )
+        val negationOrZeroRegex = Regex("(?i)^(?:no\\b|zero\\b|0\\s*(?:%|g\\b|mg\\b|kcal\\b|cal\\b)|không\\b|khong\\b)")
+
+        for (match in containsRegex.findAll(text)) {
+            val wordStart = match.groups[1]?.range?.first ?: match.range.first
+            val prefix = DiacriticUtils.stripDiacritics(text.substring(0, wordStart).trimEnd().lowercase())
+            if (prefixRejectRegex.containsMatchIn(prefix)) continue
+
+            val afterRaw = text.substring(match.range.last + 1)
+            if (afterRaw.isBlank()) continue
+
+            val afterStripped = DiacriticUtils.stripDiacritics(afterRaw.trimStart().lowercase())
+            if (minorPercentRegex.containsMatchIn(afterRaw.trimStart()) || minorPercentRegex.containsMatchIn(afterStripped)) {
+                continue
+            }
+            if (negationOrZeroRegex.containsMatchIn(afterRaw.trimStart()) || negationOrZeroRegex.containsMatchIn(afterStripped)) {
+                continue
             }
 
-            lower.contains("chứa:") || stripped.contains("chua:") -> {
-                val idx = if (lower.contains("chứa:")) lower.indexOf("chứa:") + 5 else stripped.indexOf("chua:") + 5
-                val after = text.substring(idx)
-                after.substringBefore("\n\n")
-            }
+            val hasExplicitDelimiter = match.groupValues[2].isNotBlank()
+            addTokensFromClause(afterRaw, hasExplicitDelimiter = hasExplicitDelimiter)
+        }
 
-            lower.contains("알레르기 정보:") -> {
-                val after = text.substring(lower.indexOf("알레르기 정보:") + 8)
-                after.substringBefore("\n\n")
-            }
+        return collected.values.toList()
+    }
 
-            lower.contains("알레르기:") -> {
-                val after = text.substring(lower.indexOf("알레르기:") + 5)
-                after.substringBefore("\n\n")
+    private fun truncateContainsClause(after: String, stopOnSingleNewline: Boolean): String {
+        var chunk = after.substringBefore("\n\n").substringBefore("\r\n\r\n")
+        if (stopOnSingleNewline) {
+            val lines = chunk.lines()
+            val kept = StringBuilder()
+            for ((index, rawLine) in lines.withIndex()) {
+                val line = rawLine.trim()
+                if (line.isEmpty()) break
+                if (index > 0) kept.append(' ')
+                kept.append(line)
+                val continues = line.endsWith(",") ||
+                    line.endsWith(";") ||
+                    line.endsWith("&") ||
+                    Regex("(?i)\\b(?:and|và|va)$").containsMatchIn(line)
+                if (!continues) break
             }
+            chunk = kept.toString()
+        }
 
-            lower.contains("アレルギー物質:") -> {
-                val after = text.substring(lower.indexOf("アレルギー物質:") + 8)
-                after.substringBefore("\n\n")
-            }
-
-            lower.contains("アレルゲン情報:") -> {
-                val after = text.substring(lower.indexOf("アレルゲン情報:") + 8)
-                after.substringBefore("\n\n")
-            }
-
-            else -> ""
+        val stopRegex = Regex(
+            "(?i)(?:\\b(?:manufactured\\s+in|manufactured\\s+by|manufactured\\s+on|made\\s+in|may\\s+contain|distributed\\s+by|distributed|free\\s+of|nutrition\\s+facts|nutrition\\s+information|storage|keep\\s+in|serving\\s+size|servings\\s+per|calories|net\\s+weight|net\\s+wt|best\\s+before|expiry|có\\s+thể\\s+chứa|co\\s+the\\s+chua|sản\\s+xuất|san\\s+xuat|bảo\\s+quản|bao\\s+quan|hướng\\s+dẫn|huong\\s+dan|thông\\s+tin\\s+dinh\\s+dưỡng|thong\\s+tin\\s+dinh\\s+duong)\\b|\\.\\s+|\\.$)",
+        )
+        val stopMatch = stopRegex.find(chunk)
+        return if (stopMatch != null) {
+            chunk.substring(0, stopMatch.range.first).trim()
+        } else {
+            chunk.trim()
         }
     }
 
+    private fun splitContainsClause(clause: String): List<String> {
+        if (clause.isBlank()) return emptyList()
+        val commaParts = mutableListOf<String>()
+        val current = StringBuilder()
+        var depth = 0
+        for (c in clause) {
+            when (c) {
+                '(', '[', '{' -> {
+                    depth++
+                    current.append(c)
+                }
+
+                ')', ']', '}' -> {
+                    if (depth > 0) depth--
+                    current.append(c)
+                }
+
+                ',', ';', '、', '，', '；', '\n', '\r' -> {
+                    if (depth == 0) {
+                        val part = current.toString().trim()
+                        if (part.isNotEmpty()) commaParts.add(part)
+                        current.clear()
+                    } else {
+                        current.append(c)
+                    }
+                }
+
+                else -> current.append(c)
+            }
+        }
+        val last = current.toString().trim()
+        if (last.isNotEmpty()) commaParts.add(last)
+
+        val conjRegex = Regex("(?i)\\s+(?:and|và|&)\\s+")
+        val result = mutableListOf<String>()
+        for (part in commaParts) {
+            if (part.contains('(') || part.contains('[') || part.contains('{')) {
+                result.add(part)
+            } else {
+                result.addAll(part.split(conjRegex).map { it.trim() }.filter { it.isNotEmpty() })
+            }
+        }
+        return result
+    }
+
     private fun findBestMatch(token: String): KnowledgeIngredient? {
-        val cleanToken = token.lowercase().trim()
+        val subTokens = ProfileFitEvaluator.expandCompositeToken(token)
+        if (subTokens.isEmpty()) return null
+
+        // Check head phrase first so composite items like "Enriched Flour (Wheat Flour, Niacin)" keep their primary match
+        val headMatch = findBestMatchForSubToken(subTokens.first())
+        if (headMatch != null) return headMatch
+
+        // For inner parenthetical sub-tokens, prefer allergen-bearing ingredients so a hidden allergen is never shadowed
+        var firstNonAllergenMatch: KnowledgeIngredient? = null
+        for (subToken in subTokens.drop(1)) {
+            val match = findBestMatchForSubToken(subToken) ?: continue
+            if (match.allergenMatch != null) return match
+            if (firstNonAllergenMatch == null) {
+                firstNonAllergenMatch = match
+            }
+        }
+        return firstNonAllergenMatch
+    }
+
+    private fun findBestMatchForSubToken(subToken: String): KnowledgeIngredient? {
+        val cleanToken = subToken.lowercase().trim()
         if (cleanToken.isEmpty()) return null
+
+        // Mask non-dairy false-positive phrases ONLY within this sub-token (A1)
+        val nonDairyPhrases = listOf(
+            "sunflower seed butter",
+            "coconut milk",
+            "coconut cream",
+            "almond butter",
+            "peanut butter",
+            "cashew butter",
+            "sunflower butter",
+            "cocoa butter",
+            "shea butter",
+            "butternut squash",
+        )
+        var dairyMaskedToken = cleanToken
+        for (phrase in nonDairyPhrases) {
+            if (dairyMaskedToken.contains(phrase)) {
+                dairyMaskedToken = dairyMaskedToken.replace(phrase, " ").trim()
+            }
+        }
 
         return KnowledgeBase.ingredients.firstOrNull { ing ->
             if (cleanToken == ing.canonicalName.lowercase()) return@firstOrNull true
@@ -1045,12 +1225,11 @@ class LabelAnalyzer {
                 if (cAlias.length <= 2) {
                     cleanToken == cAlias
                 } else if (cAlias == "milk" || cAlias == "butter") {
-                    // Prevent "coconut milk" matching dairy milk, or "almond butter" matching dairy butter
-                    if (cleanToken.contains("coconut milk") || cleanToken.contains("almond butter") || cleanToken.contains("peanut butter") || cleanToken.contains("cocoa butter")) {
+                    if (dairyMaskedToken.isEmpty()) {
                         false
                     } else {
                         val wordBoundary = Regex("\\b${Regex.escape(cAlias)}\\b")
-                        wordBoundary.containsMatchIn(cleanToken)
+                        wordBoundary.containsMatchIn(dairyMaskedToken)
                     }
                 } else {
                     val wordBoundary = Regex("\\b${Regex.escape(cAlias)}\\b")
@@ -1060,38 +1239,79 @@ class LabelAnalyzer {
         }
     }
 
+    private fun formatNutritionNumber(value: Double): String {
+        val rounded = (value * 100.0).roundToInt() / 100.0
+        return if (rounded == rounded.toLong().toDouble()) {
+            rounded.toLong().toString()
+        } else {
+            rounded.toString()
+        }
+    }
+
+    private fun isNutritionContextBefore(text: String, matchStartIndex: Int): Boolean {
+        if (matchStartIndex <= 0) return false
+        val before = DiacriticUtils.stripDiacritics(text.substring(0, matchStartIndex).lowercase())
+        val nutritionHeaderRegex = Regex(
+            "(?:nutrition\\s*facts|nutrition\\s*information|thong\\s*tin\\s*dinh\\s*duong|gia\\s*tri\\s*dinh\\s*duong|영양정보|栄養成分|营养成分|amount\\s+per\\s+serving|per\\s+serving|per\\s+100\\s*(?:g|ml)|calories|kcal)",
+        )
+        val ingredientsHeaderRegex = Regex("(?:\\bingredients\\b|\\bthanh\\s+phan\\b|\\bzutaten\\b|\\bingredientes\\b|\\bingredienti\\b)")
+
+        val lastNutrition = nutritionHeaderRegex.findAll(before).lastOrNull()?.range?.first ?: -1
+        if (lastNutrition == -1) return false
+        val lastIngredients = ingredientsHeaderRegex.findAll(before).lastOrNull()?.range?.first ?: -1
+        return lastNutrition > lastIngredients
+    }
+
+    private fun isFollowedByPercent(text: String, matchEndExclusive: Int): Boolean {
+        var idx = matchEndExclusive
+        while (idx < text.length && text[idx].isWhitespace()) idx++
+        return idx < text.length && text[idx] == '%'
+    }
+
     private fun extractNutritionFacts(text: String, language: AppLanguage): List<NutritionFact> {
         val facts = mutableListOf<NutritionFact>()
+        val numPat = PortionMath.LOCALE_NUMBER_PATTERN
 
         // Patterns to match: Calories, Total Sugar/Sugars, Sodium, Saturated Fat, Protein, Dietary Fiber
-        val caloriesPattern = Regex("(?i)(calories|칼로리|열량|エネルギー|热量|năng lượng)\\s*[:\\-]?\\s*([0-9]+(?:\\.[0-9]+)?)\\s*(?:kcal|cal)?")
-        val altCaloriesPattern = Regex("(?i)([0-9]+(?:\\.[0-9]+)?)\\s*(?:kcal)")
-        val sugarPattern = Regex("(?i)(total sugar|sugars|sugar|당류|糖類|糖|đường)\\s*[:\\-]?\\s*([0-9]+(?:\\.[0-9]+)?)\\s*(g|mg)?")
-        val sodiumPattern = Regex("(?i)(sodium|나트륨|ナトリウム|钠|natri)\\s*[:\\-]?\\s*([0-9]+(?:\\.[0-9]+)?)\\s*(mg|g)?")
-        val satFatPattern = Regex("(?i)(saturated fat|sat fat|포화지방|飽和脂肪酸|饱和脂肪|chất béo bão hòa)\\s*[:\\-]?\\s*([0-9]+(?:\\.[0-9]+)?)\\s*(g|mg)?")
-        val proteinPattern = Regex("(?i)(protein|단백질|たんぱく質|蛋白质|đạm|chất đạm)\\s*[:\\-]?\\s*([0-9]+(?:\\.[0-9]+)?)\\s*(g|mg)?")
-        val fiberPattern = Regex("(?i)(dietary fiber|fiber|fibre|식이섬유|食物繊維|膳食纤维|chất xơ)\\s*[:\\-]?\\s*([0-9]+(?:\\.[0-9]+)?)\\s*(g|mg)?")
+        val caloriesPattern = Regex("(?i)(calories|칼로리|열량|エネルギー|热量|năng lượng)\\s*[:\\-]?\\s*($numPat)\\s*(?:kcal|cal)?(?!\\s*%)")
+        val altCaloriesPattern = Regex("(?i)($numPat)\\s*(?:kcal)\\b")
+        val sugarPattern = Regex("(?i)(total sugars|total sugar|sugars|sugar|당류|糖類|糖|đường)\\s*[:\\-]?\\s*($numPat)(?:\\s*(mg|g)(?![a-zA-Z])|\\s*(%))?")
+        val sodiumPattern = Regex("(?i)(sodium|나트륨|ナトリウム|钠|natri)\\s*[:\\-]?\\s*($numPat)(?:\\s*(mg|g)(?![a-zA-Z])|\\s*(%))?")
+        val satFatPattern = Regex("(?i)(saturated fat|sat fat|포화지방|飽和脂肪酸|饱和脂肪|chất béo bão hòa)\\s*[:\\-]?\\s*($numPat)(?:\\s*(mg|g)(?![a-zA-Z])|\\s*(%))?")
+        val proteinPattern = Regex("(?i)(protein|단백질|たんぱく質|蛋白质|đạm|chất đạm)\\s*[:\\-]?\\s*($numPat)(?:\\s*(mg|g)(?![a-zA-Z])|\\s*(%))?")
+        val fiberPattern = Regex("(?i)(dietary fiber|fiber|fibre|식이섬유|食物繊維|膳食纤维|chất xơ)\\s*[:\\-]?\\s*($numPat)(?:\\s*(mg|g)(?![a-zA-Z])|\\s*(%))?")
 
         val calMatch = caloriesPattern.find(text) ?: altCaloriesPattern.find(text)
         calMatch?.let {
-            val amount = if (it.groupValues.size > 2) it.groupValues[2] else it.groupValues[1]
-            val ctxKey = if (amount.toDoubleOrNull() ?: 0.0 > 300) "Substantial" else "Standard"
-            facts.add(
-                NutritionFact(
-                    name = AnalysisStrings.nutritionName(language, "Calories"),
-                    amount = "$amount kcal",
-                    contextIndicator = AnalysisStrings.nutritionContext(language, ctxKey),
-                ),
-            )
+            val rawAmount = if (it.groupValues.size > 2) it.groupValues[2] else it.groupValues[1]
+            val num = PortionMath.parseLocaleNumber(rawAmount)
+            if (num != null) {
+                val ctxKey = if (num > 300.0) "Substantial" else "Standard"
+                facts.add(
+                    NutritionFact(
+                        name = AnalysisStrings.nutritionName(language, "Calories"),
+                        amount = "${formatNutritionNumber(num)} kcal",
+                        contextIndicator = AnalysisStrings.nutritionContext(language, ctxKey),
+                    ),
+                )
+            }
         }
 
-        sugarPattern.find(text)?.let {
-            val amount = it.groupValues[2]
-            val unit = it.groupValues[3].ifEmpty { "g" }
-            val num = amount.toDoubleOrNull() ?: 0.0
-            val ctxKey = if (num > 15) {
+        // B2: a bare percentage after "sugar" (e.g. "Sugar 2%" in ingredients) is NOT grams —
+        // require an explicit mass unit (g/mg) or a nutrition-facts context without '%'.
+        for (match in sugarPattern.findAll(text)) {
+            if (match.groupValues[4] == "%") continue
+            val explicitUnit = match.groupValues[3].trim()
+            if (explicitUnit.isEmpty()) {
+                if (isFollowedByPercent(text, match.range.last + 1)) continue
+                if (!isNutritionContextBefore(text, match.range.first)) continue
+            }
+            val num = PortionMath.parseLocaleNumber(match.groupValues[2]) ?: continue
+            val unit = explicitUnit.ifEmpty { "g" }.lowercase()
+            val grams = PortionMath.toGrams(num, unit)
+            val ctxKey = if (grams > 15.0) {
                 "Notable sugar"
-            } else if (num < 2) {
+            } else if (grams < 2.0) {
                 "Low sugar"
             } else {
                 "Moderate"
@@ -1099,49 +1319,61 @@ class LabelAnalyzer {
             facts.add(
                 NutritionFact(
                     name = AnalysisStrings.nutritionName(language, "Sugars"),
-                    amount = "$amount $unit",
+                    amount = "${formatNutritionNumber(num)} $unit",
                     contextIndicator = AnalysisStrings.nutritionContext(language, ctxKey),
                 ),
             )
+            break
         }
 
         // Added Sugars extraction (US Nutrition Facts: e.g. "Includes 10g Added Sugars" or "Added Sugars 10g")
-        val addedSugarPattern = Regex("(?i)(?:includes\\s*)?([0-9]+(?:\\.[0-9]+)?)\\s*(g|mg)?\\s*(?:added sugars|added sugar|đường bổ sung)")
-        val altAddedSugarPattern = Regex("(?i)(?:added sugars|added sugar|đường bổ sung)\\s*[:\\-]?\\s*([0-9]+(?:\\.[0-9]+)?)\\s*(g|mg)?")
+        val addedSugarPattern = Regex("(?i)(?:includes\\s*)?($numPat)\\s*(mg|g)(?![a-zA-Z])\\s*(?:added sugars|added sugar|đường bổ sung)")
+        val altAddedSugarPattern = Regex("(?i)(?:added sugars|added sugar|đường bổ sung)\\s*[:\\-]?\\s*($numPat)(?:\\s*(mg|g)(?![a-zA-Z])|\\s*(%))?")
 
         val addedSugarMatch = addedSugarPattern.find(text)
         if (addedSugarMatch != null) {
-            val amount = addedSugarMatch.groupValues[1]
-            val unit = addedSugarMatch.groupValues[2].ifEmpty { "g" }
-            facts.add(
-                NutritionFact(
-                    name = AnalysisStrings.nutritionName(language, "Added Sugars"),
-                    amount = "$amount $unit",
-                    contextIndicator = AnalysisStrings.nutritionContext(language, "Notable sugar"),
-                ),
-            )
-        } else {
-            altAddedSugarPattern.find(text)?.let {
-                val amount = it.groupValues[1]
-                val unit = it.groupValues[2].ifEmpty { "g" }
+            val num = PortionMath.parseLocaleNumber(addedSugarMatch.groupValues[1])
+            val unit = addedSugarMatch.groupValues[2].ifEmpty { "g" }.lowercase()
+            if (num != null) {
                 facts.add(
                     NutritionFact(
                         name = AnalysisStrings.nutritionName(language, "Added Sugars"),
-                        amount = "$amount $unit",
+                        amount = "${formatNutritionNumber(num)} $unit",
                         contextIndicator = AnalysisStrings.nutritionContext(language, "Notable sugar"),
                     ),
                 )
             }
+        } else {
+            for (match in altAddedSugarPattern.findAll(text)) {
+                if (match.groupValues[3] == "%") continue
+                val explicitUnit = match.groupValues[2].trim()
+                if (explicitUnit.isEmpty()) {
+                    if (isFollowedByPercent(text, match.range.last + 1)) continue
+                    if (!isNutritionContextBefore(text, match.range.first)) continue
+                }
+                val num = PortionMath.parseLocaleNumber(match.groupValues[1]) ?: continue
+                val unit = explicitUnit.ifEmpty { "g" }.lowercase()
+                facts.add(
+                    NutritionFact(
+                        name = AnalysisStrings.nutritionName(language, "Added Sugars"),
+                        amount = "${formatNutritionNumber(num)} $unit",
+                        contextIndicator = AnalysisStrings.nutritionContext(language, "Notable sugar"),
+                    ),
+                )
+                break
+            }
         }
 
-        sodiumPattern.find(text)?.let {
-            val amount = it.groupValues[2]
-            val unit = it.groupValues[3].ifEmpty { "mg" }
-            val num = amount.toDoubleOrNull() ?: 0.0
-            val mgVal = if (unit.equals("g", ignoreCase = true)) num * 1000 else num
-            val ctxKey = if (mgVal > 800) {
+        for (match in sodiumPattern.findAll(text)) {
+            if (match.groupValues[4] == "%") continue
+            val explicitUnit = match.groupValues[3].trim()
+            if (explicitUnit.isEmpty() && isFollowedByPercent(text, match.range.last + 1)) continue
+            val num = PortionMath.parseLocaleNumber(match.groupValues[2]) ?: continue
+            val unit = explicitUnit.ifEmpty { "mg" }.lowercase()
+            val mgVal = PortionMath.toMilligrams(num, unit)
+            val ctxKey = if (mgVal >= ProfileFitEvaluator.SODIUM_HIGH_THRESHOLD_MG) {
                 "High sodium"
-            } else if (mgVal < 140) {
+            } else if (mgVal < 140.0) {
                 "Low sodium"
             } else {
                 "Moderate"
@@ -1149,49 +1381,65 @@ class LabelAnalyzer {
             facts.add(
                 NutritionFact(
                     name = AnalysisStrings.nutritionName(language, "Sodium"),
-                    amount = "${mgVal.toInt()} mg",
+                    amount = "${mgVal.roundToInt()} mg",
                     contextIndicator = AnalysisStrings.nutritionContext(language, ctxKey),
                 ),
             )
+            break
         }
 
-        satFatPattern.find(text)?.let {
-            val amount = it.groupValues[2]
-            val unit = it.groupValues[3].ifEmpty { "g" }
-            val ctxKey = if ((amount.toDoubleOrNull() ?: 0.0) > 5) "Notable" else "Standard"
+        for (match in satFatPattern.findAll(text)) {
+            if (match.groupValues[4] == "%") continue
+            val explicitUnit = match.groupValues[3].trim()
+            if (explicitUnit.isEmpty() && isFollowedByPercent(text, match.range.last + 1)) continue
+            val num = PortionMath.parseLocaleNumber(match.groupValues[2]) ?: continue
+            val unit = explicitUnit.ifEmpty { "g" }.lowercase()
+            val grams = PortionMath.toGrams(num, unit)
+            val ctxKey = if (grams > 5.0) "Notable" else "Standard"
             facts.add(
                 NutritionFact(
                     name = AnalysisStrings.nutritionName(language, "Saturated Fat"),
-                    amount = "$amount $unit",
+                    amount = "${formatNutritionNumber(num)} $unit",
                     contextIndicator = AnalysisStrings.nutritionContext(language, ctxKey),
                 ),
             )
+            break
         }
 
-        proteinPattern.find(text)?.let {
-            val amount = it.groupValues[2]
-            val unit = it.groupValues[3].ifEmpty { "g" }
-            val ctxKey = if ((amount.toDoubleOrNull() ?: 0.0) >= 5) "Protein source" else "Standard"
+        for (match in proteinPattern.findAll(text)) {
+            if (match.groupValues[4] == "%") continue
+            val explicitUnit = match.groupValues[3].trim()
+            if (explicitUnit.isEmpty() && isFollowedByPercent(text, match.range.last + 1)) continue
+            val num = PortionMath.parseLocaleNumber(match.groupValues[2]) ?: continue
+            val unit = explicitUnit.ifEmpty { "g" }.lowercase()
+            val grams = PortionMath.toGrams(num, unit)
+            val ctxKey = if (grams >= 5.0) "Protein source" else "Standard"
             facts.add(
                 NutritionFact(
                     name = AnalysisStrings.nutritionName(language, "Protein"),
-                    amount = "$amount $unit",
+                    amount = "${formatNutritionNumber(num)} $unit",
                     contextIndicator = AnalysisStrings.nutritionContext(language, ctxKey),
                 ),
             )
+            break
         }
 
-        fiberPattern.find(text)?.let {
-            val amount = it.groupValues[2]
-            val unit = it.groupValues[3].ifEmpty { "g" }
-            val ctxKey = if ((amount.toDoubleOrNull() ?: 0.0) >= 3) "Good fiber source" else "Standard"
+        for (match in fiberPattern.findAll(text)) {
+            if (match.groupValues[4] == "%") continue
+            val explicitUnit = match.groupValues[3].trim()
+            if (explicitUnit.isEmpty() && isFollowedByPercent(text, match.range.last + 1)) continue
+            val num = PortionMath.parseLocaleNumber(match.groupValues[2]) ?: continue
+            val unit = explicitUnit.ifEmpty { "g" }.lowercase()
+            val grams = PortionMath.toGrams(num, unit)
+            val ctxKey = if (grams >= 3.0) "Good fiber source" else "Standard"
             facts.add(
                 NutritionFact(
                     name = AnalysisStrings.nutritionName(language, "Dietary Fiber"),
-                    amount = "$amount $unit",
+                    amount = "${formatNutritionNumber(num)} $unit",
                     contextIndicator = AnalysisStrings.nutritionContext(language, ctxKey),
                 ),
             )
+            break
         }
 
         return facts
@@ -1199,26 +1447,28 @@ class LabelAnalyzer {
 
     private fun isHighSodium(facts: List<NutritionFact>, text: String, language: AppLanguage): Boolean {
         val sodiumName = AnalysisStrings.nutritionName(language, "Sodium")
-        val sodiumFact = facts.firstOrNull { it.name == sodiumName || it.name == "Sodium" }
+        val sodiumFact = facts.firstOrNull { it.name == sodiumName || it.name.equals("Sodium", ignoreCase = true) }
         if (sodiumFact != null) {
-            val num = sodiumFact.amount.substringBefore(" ").toDoubleOrNull() ?: 0.0
-            if (num >= 800) return true
+            val mg = PortionMath.parseAmountInMg(sodiumFact.amount) ?: 0.0
+            if (mg >= ProfileFitEvaluator.SODIUM_HIGH_THRESHOLD_MG) return true
         }
-        // Fallback check in text
-        val match = Regex("(?i)(?:sodium|natri)\\s*([0-9]{3,})\\s*mg").find(text)
+        // Fallback check in text (unit-aware and locale-number-aware)
+        val numPat = PortionMath.LOCALE_NUMBER_PATTERN
+        val match = Regex("(?i)(?:sodium|natri|나트륨|ナトリウム|钠)\\s*[:\\-]?\\s*($numPat)\\s*(mg|g)(?![a-zA-Z])").find(text)
         if (match != null) {
-            val mg = match.groupValues[1].toIntOrNull() ?: 0
-            return mg >= 800
+            val value = PortionMath.parseLocaleNumber(match.groupValues[1]) ?: return false
+            val mg = PortionMath.toMilligrams(value, match.groupValues[2])
+            return mg >= ProfileFitEvaluator.SODIUM_HIGH_THRESHOLD_MG
         }
         return false
     }
 
     private fun isHighSugar(facts: List<NutritionFact>, text: String, language: AppLanguage): Boolean {
         val sugarName = AnalysisStrings.nutritionName(language, "Sugars")
-        val sugarFact = facts.firstOrNull { it.name == sugarName || it.name == "Sugars" }
+        val sugarFact = facts.firstOrNull { it.name == sugarName || it.name.equals("Sugars", ignoreCase = true) }
         if (sugarFact != null) {
-            val num = sugarFact.amount.substringBefore(" ").toDoubleOrNull() ?: 0.0
-            if (num >= 15) return true
+            val grams = PortionMath.parseAmountInGrams(sugarFact.amount) ?: 0.0
+            if (grams >= 15.0) return true
         }
         return false
     }

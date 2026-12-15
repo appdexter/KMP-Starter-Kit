@@ -8,17 +8,157 @@ import kotlin.math.roundToInt
 
 object PortionMath {
 
+    /**
+     * Shared regex fragment matching locale-formatted numbers on nutrition labels:
+     * plain integers (1200), decimal point (12.5), decimal comma (12,5),
+     * US/UK thousands (1,200 / 1,200.5), and EU thousands (1.200 / 1.200,5).
+     */
+    const val LOCALE_NUMBER_PATTERN: String = "[0-9]+(?:[.,][0-9]+)*"
+
+    private val amountWithUnitRegex = Regex(
+        "^\\s*($LOCALE_NUMBER_PATTERN)\\s*(%|kg|mg|mcg|µg|g)?(?:\\b|\$)",
+        RegexOption.IGNORE_CASE,
+    )
+
     private val servingSizeRegex = Regex(
         "(?i)(?:serving\\s*size|per\\s*serving|khẩu\\s*phần(?:\\s*mỗi\\s*lần)?)\\s*[:\\-]?\\s*([0-9a-zA-Z\\s()/,.\"-]+?)(?=\\s*\\.\\s+|\\s*\\.\$|\\n|;|,?\\s*(?:calories|servings|amount|năng\\s*lượng)|\$)",
     )
 
     private val servingsPerContainerRegex = Regex(
-        "(?i)(?:about|approx\\.?|khoảng)?\\s*([0-9]+(?:\\.[0-9]+)?)\\s*(?:servings\\s*per\\s*container|servings\\s*per\\s*package|servings|khẩu\\s*phần\\s*mỗi\\s*hộp)",
+        "(?i)(?:about|approx\\.?|khoảng)?\\s*($LOCALE_NUMBER_PATTERN)\\s*(?:servings\\s*per\\s*container|servings\\s*per\\s*package|servings|khẩu\\s*phần\\s*mỗi\\s*hộp)",
     )
 
     private val altServingsPerContainerRegex = Regex(
-        "(?i)servings\\s*per\\s*container\\s*[:\\-]?\\s*(?:about|approx\\.?)?\\s*([0-9]+(?:\\.[0-9]+)?)",
+        "(?i)servings\\s*per\\s*container\\s*[:\\-]?\\s*(?:about|approx\\.?)?\\s*($LOCALE_NUMBER_PATTERN)",
     )
+
+    /**
+     * Parses a locale-formatted numeric string from food labels into a [Double].
+     *
+     * Rules (designed for food-label safety so sodium/sugar are never under-reported by 1000x):
+     * 1. Both '.' and ',' present: the last separator is the decimal point; the other is stripped as thousands
+     *    (e.g. "1,200.5" -> 1200.5, "1.200,5" -> 1200.5).
+     * 2. Multiple identical separators (e.g. "1,200,000" or "1.200.000"): all are thousands separators.
+     * 3. Single ',' (left,right):
+     *    - right.length != 3 or left == "0" -> decimal comma ("12,5" -> 12.5, "0,8" -> 0.8, "0,500" -> 0.5).
+     *    - left in 1..3 digits and right.length == 3 -> thousands separator ("1,200" -> 1200.0),
+     *      avoiding 1000x under-reporting on US/UK labels like "Sodium 1,200mg".
+     * 4. Single '.' (left.right):
+     *    - right.length != 3 or left == "0" -> decimal point ("12.5" -> 12.5, "1.2" -> 1.2, "0.500" -> 0.5).
+     *    - left in 1..3 digits and right.length == 3 -> EU thousands separator ("1.200" -> 1200.0):
+     *      nutrition labels report decimals to 1-2 places, never 3, so when ambiguous we prefer
+     *      the non-under-reporting thousands interpretation.
+     */
+    fun parseLocaleNumber(raw: String): Double? {
+        val cleaned = raw.trim()
+        if (cleaned.isEmpty()) return null
+        if (!cleaned.all { it.isDigit() || it == '.' || it == ',' }) return null
+        if (cleaned.none { it.isDigit() }) return null
+
+        val hasDot = cleaned.contains('.')
+        val hasComma = cleaned.contains(',')
+
+        val normalized = when {
+            !hasDot && !hasComma -> cleaned
+
+            hasDot && hasComma -> {
+                val lastDot = cleaned.lastIndexOf('.')
+                val lastComma = cleaned.lastIndexOf(',')
+                if (lastDot > lastComma) {
+                    // US/UK style: 1,200.5 -> remove commas
+                    val intParts = cleaned.substring(0, lastDot).split(',')
+                    if (intParts.any { it.isEmpty() } || intParts.drop(1).any { it.length != 3 }) return null
+                    cleaned.replace(",", "")
+                } else {
+                    // EU style: 1.200,5 -> remove dots, replace comma with dot
+                    val intParts = cleaned.substring(0, lastComma).split('.')
+                    if (intParts.any { it.isEmpty() } || intParts.drop(1).any { it.length != 3 }) return null
+                    cleaned.replace(".", "").replace(',', '.')
+                }
+            }
+
+            hasComma -> {
+                val parts = cleaned.split(',')
+                if (parts.any { it.isEmpty() }) return null
+                if (parts.size > 2) {
+                    if (parts.drop(1).any { it.length != 3 }) return null
+                    parts.joinToString("")
+                } else {
+                    val left = parts[0]
+                    val right = parts[1]
+                    if (right.length == 3 && left.length in 1..3 && left != "0") {
+                        left + right
+                    } else {
+                        "$left.$right"
+                    }
+                }
+            }
+
+            else -> {
+                // Only dot(s)
+                val parts = cleaned.split('.')
+                if (parts.any { it.isEmpty() }) return null
+                if (parts.size > 2) {
+                    if (parts.drop(1).any { it.length != 3 }) return null
+                    parts.joinToString("")
+                } else {
+                    val left = parts[0]
+                    val right = parts[1]
+                    if (right.length == 3 && left.length in 1..3 && left != "0") {
+                        left + right
+                    } else {
+                        cleaned
+                    }
+                }
+            }
+        }
+
+        return normalized.toDoubleOrNull()
+    }
+
+    /**
+     * Converts a numeric value with mass unit ("mg", "g", "kg", "mcg", "µg") into milligrams.
+     */
+    fun toMilligrams(value: Double, unit: String): Double = when (unit.lowercase().trim()) {
+        "g" -> value * 1000.0
+        "kg" -> value * 1_000_000.0
+        "mcg", "µg" -> value / 1000.0
+        else -> value // "mg" or default
+    }
+
+    /**
+     * Converts a numeric value with mass unit ("g", "mg", "kg", "mcg", "µg") into grams.
+     */
+    fun toGrams(value: Double, unit: String): Double = when (unit.lowercase().trim()) {
+        "mg" -> value / 1000.0
+        "kg" -> value * 1000.0
+        "mcg", "µg" -> value / 1_000_000.0
+        else -> value // "g" or default
+    }
+
+    /**
+     * Unit-aware parser for nutrition amount strings (e.g. "520mg", "1,200 mg", "1.2g", "0,8 g") into milligrams.
+     * Returns null for percentages (e.g. "2%") or unparseable strings.
+     */
+    fun parseAmountInMg(amount: String, defaultUnit: String = "mg"): Double? {
+        val match = amountWithUnitRegex.find(amount.trim()) ?: return null
+        val unit = match.groupValues[2].trim()
+        if (unit == "%") return null
+        val value = parseLocaleNumber(match.groupValues[1]) ?: return null
+        return toMilligrams(value, unit.ifEmpty { defaultUnit })
+    }
+
+    /**
+     * Unit-aware parser for nutrition amount strings (e.g. "12,5g", "10 g", "500mg") into grams.
+     * Returns null for percentages (e.g. "2%") or unparseable strings.
+     */
+    fun parseAmountInGrams(amount: String, defaultUnit: String = "g"): Double? {
+        val match = amountWithUnitRegex.find(amount.trim()) ?: return null
+        val unit = match.groupValues[2].trim()
+        if (unit == "%") return null
+        val value = parseLocaleNumber(match.groupValues[1]) ?: return null
+        return toGrams(value, unit.ifEmpty { defaultUnit })
+    }
 
     /**
      * Extracts serving size and servings per container from raw label text.
@@ -36,7 +176,7 @@ object PortionMath {
         var servings: Double? = null
         val sMatch = altServingsPerContainerRegex.find(rawText) ?: servingsPerContainerRegex.find(rawText)
         if (sMatch != null) {
-            servings = sMatch.groupValues[1].toDoubleOrNull()
+            servings = parseLocaleNumber(sMatch.groupValues[1])
         }
 
         val hasMultiple = servings != null && servings > 1.0
@@ -137,11 +277,12 @@ object PortionMath {
 
     private fun scaleFact(fact: NutritionFact, factor: Double, language: AppLanguage): NutritionFact {
         val amountStr = fact.amount.trim()
-        val numMatch = Regex("^([0-9]+(?:\\.[0-9]+)?)\\s*(.*)$").find(amountStr)
+        val numMatch = Regex("^($LOCALE_NUMBER_PATTERN)\\s*(.*)$").find(amountStr)
         if (numMatch == null) return fact
 
-        val baseVal = numMatch.groupValues[1].toDoubleOrNull() ?: return fact
+        val baseVal = parseLocaleNumber(numMatch.groupValues[1]) ?: return fact
         val unit = numMatch.groupValues[2].trim()
+        if (unit.startsWith("%")) return fact
         val scaledVal = baseVal * factor
 
         val formattedAmount = if (unit.equals("kcal", ignoreCase = true) || unit.equals("cal", ignoreCase = true)) {
@@ -157,14 +298,15 @@ object PortionMath {
             }
         }
 
-        // Secondary details for sugar and sodium
+        // Secondary details for sugar and sodium (unit-aware)
         val secondary = when {
             isSugarFact(fact.name) -> {
-                formatSugarSecondaryDetail(scaledVal, language)
+                val grams = toGrams(scaledVal, unit.ifEmpty { "g" })
+                formatSugarSecondaryDetail(grams, language)
             }
 
             isSodiumFact(fact.name) -> {
-                val mg = if (unit.equals("g", ignoreCase = true)) scaledVal * 1000.0 else scaledVal
+                val mg = toMilligrams(scaledVal, unit.ifEmpty { "mg" })
                 formatSodiumSecondaryDetail(mg, language)
             }
 
